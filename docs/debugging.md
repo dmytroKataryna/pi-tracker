@@ -29,6 +29,41 @@
     4. Санітайзери — головний інструмент для таких випадків (див. нижче).
     5. Зменшити приклад: менше потоків, менші дані. Якщо раніше працювало — git bisect.
 
+Які попередження компілятора вмикати і як їх читати?
+    Окремі попередження не вмикають по одному — вмикають групи. У цьому проєкті (CMakeLists.txt і
+    portable/CMakeLists.txt): add_compile_options(-Wall -Wextra -Wpedantic -Wconversion)
+        -Wall         основний набір (назва обманює: це далеко не «все»)
+        -Wextra       додаткові перевірки
+        -Wpedantic    розширення компілятора, яких немає в стандарті C++
+        -Wconversion  неявні перетворення, що можуть втратити дані (int → uint8_t, double → float)
+    Назву конкретного попередження компілятор пише в кінці повідомлення — за нею й шукати в документації:
+        comparison of integer expressions of different signedness: 'int' and 'size_type' [-Wsign-compare]
+    -Wno-<назва> вимикає одне попередження — лише свідомо, коли зрозуміло, чому воно тут хибне.
+
+    Групи в GCC і clang різні (перевірено: GCC 14 на Pi, clang на Mac):
+                                  GCC                          clang
+        -Wsign-compare            вмикає -Wall                 лише -Wextra
+        -Wmismatched-new-delete   вмикає -Wall                 увімкнено завжди, навіть без прапорців
+        -Wsign-conversion         НЕ входить у -Wconversion     входить у -Wconversion
+    Тому завжди -Wall І -Wextra, а CI збирає обома компіляторами: на Mac з -Werror збірка може впасти там,
+    де GCC мовчить (FrameDecoder: m_buffer.begin() + size_t → потрібен static_cast<ptrdiff_t>).
+
+    Що вже траплялося в цьому проєкті (назви GCC / clang):
+        -Wsign-compare                        int i < v.size() — після v.size() - 1 на порожньому векторі SIZE_MAX
+        -Wreturn-local-addr / -Wreturn-stack-address    повернули посилання на локальну змінну
+        -Wmismatched-new-delete               new[] … delete без []
+        -Wsequence-point / -Wunsequenced      SQUARE(i++): i змінено двічі в одному виразі
+        -Wmultistatement-macros (лише GCC)    макрос із кількох інструкцій під if без { }
+        -Wreorder                             список ініціалізації не в порядку оголошення полів
+        -Wpessimizing-move                    return std::move(local) заважає NRVO
+        -Wunused-variable / -Wunused-function — щоразу вказували на справжню помилку:
+                                              день 15 (функція без Yuv420View:: → undefined reference),
+                                              день 17 (begin = stream[i] замість індексу), день 18 (gst_buffer_fill)
+    Тиша компілятора ≠ немає помилки. Без жодного попередження (навіть з -Wall -Wextra):
+        b0 & 0xC0 >> 6           >> виконується раніше за & → завжди 0 (GCC 14, день 18)
+        x + 1 > x                переповнення int — UB, компілятор просто замінює на true
+        -1 < 1u                  clang мовчить (GCC попереджає), результат false
+
 Що таке санітайзери і який коли брати?
     Спеціальна збірка, яка перевіряє кожне звернення до пам'яті й повідомляє про помилку з номерами рядків.
     -fsanitize=address (ASan) — звільнена пам'ять, вихід за межі буфера, витоки. Працює на Raspberry Pi 5.
