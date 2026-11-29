@@ -1,6 +1,6 @@
 Етапи збірки: препроцесор, компілятор, лінкер
-(Підсумок повторення R4, вправа sandbox/repeat/r4/build.sh. Усі приклади перевірено:
-Mac clang ARM64 і Linux GCC 13, листопад 2026)
+(Підсумок R4 і B1 ч.1–2, вправи sandbox/repeat/r4/build.sh, sandbox/prep/b1/part1.sh, part2.sh. Перевірено:
+Mac clang ARM64, Linux GCC 13 і GCC 14 на Pi, листопад 2026)
 
 Коротка відповідь на співбесіді (30 секунд): «У вас undefined reference. Що це і що робите?»
     Це етап лінкування. Компілятор побачив оголошення і повірив йому, а лінкер не знайшов
@@ -119,3 +119,86 @@ Mac clang ARM64 і Linux GCC 13, листопад 2026)
     5  старий виклик з одним аргументом      компілятор: too few arguments
     6  -c battery_unsigned.cpp               OK: це просто ще одне перевантаження
     7  main.cpp + battery_unsigned.cpp       лінкер: є T cellVoltage(float, unsigned), а треба (float, int)
+
+7. extern "C": C-бібліотека в C++-коді (B1, частина 1: sandbox/prep/b1/part1.sh)
+    Мінімум на 30 секунд:
+    1) C++ записує типи параметрів в ім'я функції (name mangling), бо в C++ є перевантаження.
+       У C перевантаження немає, тому ім'я в зібраному файлі таке саме, як у коді.
+    2) C-бібліотеку зібрав компілятор C, тож там функції мають звичайні імена. C++-код без extern "C"
+       шукає закодоване ім'я, і лінкер видає undefined reference.
+           nm crc8.o      T crc8_dvb_s2              ← зібрано компілятором C
+           nm uplink.o    U _Z11crc8_dvb_s2PKhm      ← C++ шукає ім'я з типами
+    3) extern "C" каже компілятору C++: для цих функцій використовуй імена як у C, без кодування.
+    4) Він стоїть під #ifdef __cplusplus, бо той самий заголовок читає і компілятор C,
+       а той extern "C" не розуміє (для C це помилка синтаксису).
+    5) Те саме і в інший бік: C++-функцію, яку має знайти C-код або хтось шукає за звичайним ім'ям,
+       теж оголошують extern "C". Приклад — JNI-функції в Android NDK:
+           extern "C" JNIEXPORT jstring JNICALL Java_com_example_app_MainActivity_stringFromJNI(...)
+    Наслідок: функції з extern "C" не можна перевантажувати — ім'я одне.
+
+    Як виглядає заголовок C-бібліотеки:
+        #ifndef CRC8_H
+        #define CRC8_H
+
+        #include <stddef.h>
+        #include <stdint.h>
+
+        #ifdef __cplusplus
+        extern "C" {
+        #endif
+
+        uint8_t crc8_dvb_s2(const uint8_t *data, size_t len);
+
+        #ifdef __cplusplus
+        }
+        #endif
+
+        #endif /* CRC8_H */
+
+    Так само зроблено в glibc: stdio.h починається з __BEGIN_DECLS, а в sys/cdefs.h
+    для C++ це extern "C" {, для C — порожньо. Тому printf із C++ працює без жодних зусиль.
+
+    Типові помилки (перевірено на Pi, GCC 14):
+        extern "C" без #ifdef        → gcc на crc8.c: expected identifier or '(' before string constant
+        #define extern "C"           → це макрос з іменем extern, а не вставка; оголошення не зміниться
+        extern }  замість  }         → expected unqualified-id before '}' token
+        #include всередині extern "C" { … } → для C++-заголовків: template with C linkage
+    Перевірити себе: g++ -E -P crc8.h | tail -3 — оголошення має бути всередині extern "C" { … }.
+
+8. Статичні (.a) і динамічні (.so) бібліотеки — питання і відповіді (B1, частина 2: sandbox/prep/b1/part2.sh)
+    1) Чим відрізняються .a і .so?
+       .a — архів .o: лінкер копіює потрібний код прямо в програму, після збірки бібліотека не потрібна.
+       .so — окремий файл: завантажувач (ld.so) підвантажує його під час кожного запуску.
+       У програмі записано лише «потрібна libcrc8.so» (readelf -d: NEEDED).
+    2) Плюси й мінуси? Що обрати для дрона?
+       .a: один самодостатній файл, нічого не загубиться при деплої, версія зафіксована.
+           Але програма більша, а оновити бібліотеку можна лише перезбіркою.
+       .so: одна копія в пам'яті для кількох програм, оновлення без перезбірки (виправлення безпеки).
+           Але її треба доставити й знайти під час запуску, і версія має бути сумісна (ABI).
+       Дрон: свої невеликі бібліотеки — статично (деплой одного файлу);
+             системні (libc, libcamera, OpenCV) — динамічно, з образу ОС.
+    3) error while loading shared libraries: libfoo.so: cannot open shared object file — що це?
+       Збірка пройшла, бо лінкеру дали -L. Але -L діє лише під час збірки, а під час запуску
+       завантажувач шукає .so в інших місцях (системні теки, LD_LIBRARY_PATH, RUNPATH програми). Виправлення:
+           перевірити:    LD_LIBRARY_PATH=/шлях ./app
+           деплой:        -Wl,-rpath,'$ORIGIN'   (шукати поруч із програмою; readelf -d: RUNPATH)
+           встановлення:  покласти в /usr/lib і виконати ldconfig
+       Android: System.loadLibrary("foo") теж завантажує .so під час виконання;
+       UnsatisfiedLinkError: dlopen failed: library "libfoo.so" not found — та сама помилка.
+    4) Навіщо -fPIC?
+       .so в кожному процесі завантажується за іншою адресою. -fPIC (position-independent code)
+       генерує код, що працює за будь-якою адресою. Без нього лінкер відмовляється збирати .so:
+       recompile with -fPIC (на Pi — коли в бібліотеці є глобальна змінна:
+       relocation R_AARCH64_ADR_PREL_PG_HI21 against symbol ... can not be used when making a shared object).
+    5) Як подивитися залежності і що експортує .so?
+           ldd app             які .so потрібні і де знайдено (libcrc8.so => not found — не знайдено)
+           nm -D libfoo.so     які функції бібліотека віддає назовні
+           readelf -d app      NEEDED (від чого залежить), RUNPATH (вшитий шлях пошуку)
+    6) Що таке visibility?
+       За замовчуванням .so експортує всі не-static функції. -fvisibility=hidden ховає все, крім позначеного
+       __attribute__((visibility("default"))). Так назовні лише публічне API: внутрішнє не конфліктує
+       з іншими бібліотеками і не стає частиною ABI.
+       Перевірено на Pi: без прапорця nm -D показує api і helper, з -fvisibility=hidden — лише api.
+    7) Як підключити бібліотеку?
+       Компілятору — заголовки (-I), лінкеру — бібліотеку (-L, -l; бібліотеку ставити ПІСЛЯ файлів, що її використовують).
+       CMake: target_include_directories і target_link_libraries. Для .so — ще й знайти під час запуску (п. 3).
