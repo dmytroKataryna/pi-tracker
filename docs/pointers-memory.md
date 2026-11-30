@@ -346,3 +346,59 @@ int → unsigned у порівнянні, mutable проти volatile, конс�
     Правильно: return static_cast<std::int16_t>(packet[3] | (packet[4] << 8));   // 0x2C, 0x01 → 300
     або std::memcpy у змінну int16_t (тоді порядок байтів — окремо).
     Моя помилка: назвав лише порядок байтів (минулого разу — лише вирівнювання).
+
+Повторення 2: B4 (30 листопада 2026)
+Результат ≈ 1,25 / 3. Закріпилося: dynamic_cast на чужий тип → nullptr; «макроси — подвійне обчислення».
+Повторити: що повертає static_cast на чужий тип; aliasing і межі в reinterpret_cast на буфері;
+постфіксний ++; delete[] (пропущено вдруге поспіль).
+
+1. Чому дорівнюють a і b? Що буде на b->axes?
+        struct Sensor { virtual ~Sensor() = default; };
+        struct Imu  : Sensor { int axes = 6; };
+        struct Baro : Sensor { };
+        Sensor* s = new Baro;
+        Imu* a = dynamic_cast<Imu*>(s);
+        Imu* b = static_cast<Imu*>(s);
+        printf("%d\n", b->axes);
+    a == nullptr ✓. b == s — static_cast нічого не перевіряє під час виконання і повертає ту саму адресу.
+    b->axes читає поле, якого в Baro немає → UB.
+        без санітайзера (Mac і Pi): a=0x0  b=s   b->axes=0 — «працює», друкує сміття
+        ASan: heap-buffer-overflow q1.cpp:11
+    Kotlin: dynamic_cast ≈ s as? Imu (null); static_cast ≈ as, але без винятку.
+    Моя помилка: не відповів про b.
+
+2. Висота — float з 5-го байта пакета UART. Чотири проблеми і як переписати?
+        float parseAltitude(const uint8_t* rx) {
+            return *reinterpret_cast<const float*>(rx + 5);
+        }
+    1) вирівнювання: rx + 5 не кратна 4 (UBSan, Mac і Pi: load of misaligned address … requires 4 byte alignment;
+       на деяких ARM — SIGBUS); 2) strict aliasing: байти uint8_t читаються через float* → UB;
+    3) порядок байтів: протокол фіксує його, приведення читає як вирішить процесор;
+    4) межі: ніхто не перевірив, що в пакеті ≥ 9 байт.
+    Правильно (ASan+UBSan чисто на Mac і Pi):
+        std::optional<float> parseAltitude(std::span<const uint8_t> rx) {
+            if (rx.size() < 9) return std::nullopt;
+            uint32_t raw = uint32_t(rx[5])       | uint32_t(rx[6]) << 8 |
+                           uint32_t(rx[7]) << 16 | uint32_t(rx[8]) << 24;   // little-endian
+            return std::bit_cast<float>(raw);
+        }
+    Моя помилка: назвав порядок байтів і memcpy; вирівнювання назвав «padding»; aliasing і межі пропустив
+    (aliasing — уже не вперше, див. розділ 12 і docs/binary-data.md).
+
+3. m та idx? Що ще не так?
+        #define MIN(a, b) ((a) < (b) ? (a) : (b))
+        void process() {
+            int16_t* samples = new int16_t[256];
+            int idx = 2;
+            int m = MIN(idx++, 5);
+            delete samples;
+        }
+    m = 3, idx = 4: ((idx++) < (5) ? (idx++) : (5))
+        1-й idx++: 2 < 5 → true, idx стає 3;   2-й idx++: m = 3, idx стає 4.
+    Постфіксний ++ ЗМІНЮЄ змінну і повертає СТАРЕ значення (як у Kotlin: val m = i++).
+    delete замість delete[] → UB:
+        Mac: warning: 'delete' applied to a pointer that was allocated with 'new[]'; did you mean 'delete[]'?
+        Pi:  -Wmismatched-new-delete; ASan: alloc-dealloc-mismatch (operator new [] vs operator delete)
+    Сучасно: std::vector<int16_t> samples(256); або std::array.
+    Мої помилки: m = 4, idx = 2 («постфікс повертає копію і не змінює оригінал» — неправда);
+    delete / delete[] не помітив.
