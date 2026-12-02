@@ -136,7 +136,7 @@ B. Підготувати — за пріоритетом
     - throw; усередині catch.
     - Винятки в embedded: -fno-exceptions, коди помилок, std::optional і std::expected.
 
-7. Коротко, на рівні «знаю, що це»: мова і STL
+7. Коротко, на рівні «знаю, що це»: мова і STL (docs/language-stl.md)
     - Статичне поле класу: де й коли ініціалізується (не в конструкторі: визначення в .cpp або inline static).
     - Static initialization order fiasco.
     - auto: коли непомітно копіює (auto x = v[0]; for (auto s : strings)).
