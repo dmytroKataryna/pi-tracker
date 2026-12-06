@@ -83,6 +83,11 @@
         auto first = names[0];        allocs=1   ← копія
         auto& ref  = names[0];        allocs=0   ← зміни через ref видно в names
     Звичка: у range-for — const auto& (або auto&, якщо треба змінювати).
+    Відмінність від Java/Kotlin: там for (x in list) дає посилання на той самий об'єкт, а в C++ auto без & — КОПІЯ.
+    Для типів, які не можна копіювати (unique_ptr, свій UniquePtr, std::thread), auto без & навіть не скомпілюється
+    (перевірено на C4, 6 грудня 2026):
+        for (auto p : v)          error: call to deleted constructor of 'UniquePtr<Probe>'
+        for (const auto& p : v)   OK, друкує 1 2
 
 5. enum проти enum class
                                  enum Mode { Idle }                    enum class FlightMode : uint8_t { Idle }
