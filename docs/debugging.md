@@ -200,6 +200,171 @@
     ASan і TSan в одній збірці — ні. clang: "'-fsanitize=address' not allowed with '-fsanitize=thread'":
     кожен по-своєму розмічає «тіньову» пам'ять. ASan + UBSan — можна, так і зроблено в build-asan.
 
+Відтворення на стенді: падіння, яке буває тільки на дроні
+(Мок 2, питання 11; код перевірено на Mac clang і GCC 13 з ASan + UBSan, грудень 2026)
+
+Падає тільки на дроні, на стенді — ні. Чим дрон відрізняється від стенда?
+    Код той самий, а середовище — ні. Шукати треба, що саме на дроні інакше:
+      Вхідні дані — справжні датчики: вібрація й наводки псують байти UART/MSP. Парсер без перевірки довжини
+                    читає за межами буфера. На столі пакети завжди чисті.
+      Час         — інше навантаження, перегрів → тротлінг CPU → інший порядок потоків → гонки, яких удома немає.
+      Живлення    — просідання батареї. vcgencmd get_throttled: 0x0 — проблем не було, будь-що інше — було
+                    недонапруження або тротлінг. Температура: vcgencmd measure_temp.
+      Збірка      — на дроні Release -O2, удома Debug: UB часто проявляється лише з оптимізацією.
+      Платформа   — glibc на Pi проти libc++ на Mac: на тому самому UB одна падає, інша мовчить
+                    (мок 2, питання 7: Mac — terminate, Linux — тихе зависання або SIGSEGV).
+      Тривалість  — години польоту: рідкісна гонка «раз на мільйон кадрів» встигає статися.
+
+Як відтворити падіння з дрона на стенді? Порядок дій
+    0) Core dump (див. вище): він каже, ДЕ впало і в якому потоці, тобто з чого почати.
+    1) Санітайзери: build-asan (ASan + UBSan) працює і на Pi. TSan — лише на Mac (на Pi 5 не працює).
+       Без ASan вихід за межі часто мовчить: читає сміття і завершується з exit 0 (приклад нижче).
+       З ASan — падіння в момент доступу, з файлом і рядком.
+    2) Ті самі вхідні дані: записати в польоті сирі байти й програти їх на стенді (див. нижче).
+    3) Ті самі умови: навантажити CPU, поки програма працює, і ганяти довго:
+         for i in 1 2 3 4; do yes > /dev/null & done     — 4 ядра на 100%
+         kill %1 %2 %3 %4                                — прибрати навантаження
+         ./unit_tests --gtest_repeat=1000                — тести в циклі
+    4) Стрес-тест і фазинг парсерів: мільйони зіпсованих пакетів (див. нижче).
+    5) Якщо раніше не падало — git bisect між версією, що літала без падінь, і поточною.
+    Android-аналогія: падіння лише в користувачів → Crashlytics (core dump) + StrictMode (санітайзери)
+    + відтворення із записаними відповідями сервера (MockWebServer).
+
+Як записати дані в польоті й програти їх на стенді?
+    Умова: парсер не знає, звідки беруться байти. Він приймає їх через feed(byte), а не читає fd сам —
+    так і зроблено в msp::Parser і TfLunaParser. Тоді в польоті після кожного read() ті самі байти
+    дописуються у файл:
+        std::fwrite(buf, 1, n, rawLog);                  — сирі байти, як прийшли з UART
+    На стенді той самий парсер читає їх із файлу:
+        // replay_msp.cpp
+        #include <cstdio>
+        #include "pi_tracker/msp.h"
+        using namespace pi_tracker;
+
+        int main(int argc, char** argv) {
+          if (argc < 2) { std::fprintf(stderr, "usage: %s flight_msp.bin\n", argv[0]); return 2; }
+          std::FILE* f = std::fopen(argv[1], "rb");
+          if (!f) { std::perror(argv[1]); return 1; }
+          msp::Parser parser;
+          std::uint8_t buf[256];
+          std::size_t n = 0, frames = 0;
+          while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) {
+            for (std::size_t i = 0; i < n; ++i) {
+              if (auto frame = parser.feed(buf[i])) {
+                ++frames;
+                if (auto a = msp::decodeAttitude(*frame))
+                  std::printf("roll=%.1f pitch=%.1f yaw=%.0f\n", a->rollDeg, a->pitchDeg, a->yawDeg);
+              }
+            }
+          }
+          std::fclose(f);
+          std::printf("frames=%zu checksumErrors=%zu\n", frames, parser.checksumErrors());
+        }
+    Збирати з санітайзерами:
+        clang++ -std=c++20 -g -fsanitize=address,undefined -Iinclude replay_msp.cpp src/msp.cpp src/mavlink.cpp -o replay_msp
+        ./replay_msp flight_msp.bin
+    Перевірено на файлі з 4 кадрами ATTITUDE і сміттям між ними: "roll=1.5 pitch=-1.0 yaw=90" ×4,
+    "frames=4 checksumErrors=0". Якщо в польоті прийшов пакет, що ламає парсер, тут він зламає його знову,
+    але вже з рядком помилки від ASan.
+    Для коду, що залежить від часу (таймаути, перепідключення), разом із байтами записувати мітку часу
+    й довжину кожного шматка.
+    Варіант без змін у програмі: socat створює пару віртуальних послідовних портів:
+        socat -d -d pty,raw,echo=0 pty,raw,echo=0        — надрукує дві назви, наприклад /dev/pts/3 і /dev/pts/4
+        cat flight_msp.bin > /dev/pts/4                  — програма відкриває /dev/pts/3 як свій UART
+    (socat тут не перевірявся: не встановлений. На Pi: sudo apt install socat.)
+
+Що таке фазинг і як ним перевірити парсер?
+    Фазинг — подавати в код мільйони випадкових або «майже правильних» входів під ASan + UBSan і чекати падіння.
+    Найкраще підходить для всього, що розбирає зовнішні байти: MSP, MAVLink, UBX, TF-Luna, NAL.
+
+    1) Простий стрес-тест без додаткових інструментів: правильні заголовок і контрольна сума, але довільний
+       розмір даних, плюс випадкове псування байтів:
+        // stress_msp.cpp
+        #include <cstdio>
+        #include <random>
+        #include <vector>
+        #include "pi_tracker/msp.h"
+        using namespace pi_tracker;
+
+        int main() {
+          std::mt19937 rng(12345);  // фіксоване зерно: падіння повториться при наступному запуску
+          std::uniform_int_distribution<int> byte(0, 255);
+          const std::uint8_t cmds[] = {msp::kApiVersion, msp::kFcVariant, msp::kFcVersion, msp::kRawImu, msp::kAttitude};
+          msp::Parser parser;
+          std::size_t frames = 0;
+          for (int iter = 0; iter < 200'000; ++iter) {
+            // правильні заголовок і сума, але довільний розмір даних — саме те, що декодери мають відкинути
+            const auto size = static_cast<std::uint8_t>(byte(rng) % 24);
+            const std::uint8_t cmd = cmds[byte(rng) % 5];
+            std::vector<std::uint8_t> raw{'$', 'M', '>', size, cmd};
+            std::uint8_t sum = size ^ cmd;
+            for (int i = 0; i < size; ++i) {
+              raw.push_back(static_cast<std::uint8_t>(byte(rng)));
+              sum ^= raw.back();
+            }
+            raw.push_back(sum);
+            if (byte(rng) < 16) {  // ~6% кадрів псуємо одним байтом, як вібрація чи наводка
+              raw[static_cast<std::size_t>(byte(rng)) % raw.size()] = static_cast<std::uint8_t>(byte(rng));
+            }
+            for (const std::uint8_t b : raw) {
+              if (auto f = parser.feed(b)) {
+                ++frames;
+                (void)msp::decodeApiVersion(*f);
+                (void)msp::decodeFcVariant(*f);
+                (void)msp::decodeFcVersion(*f);
+                (void)msp::decodeAttitude(*f);
+                (void)msp::decodeRawImu(*f);
+              }
+            }
+          }
+          std::printf("frames=%zu checksumErrors=%zu\n", frames, parser.checksumErrors());
+        }
+       Збірка:
+        clang++ -std=c++20 -g -O1 -fsanitize=address,undefined -Iinclude stress_msp.cpp src/msp.cpp src/mavlink.cpp -o stress_msp
+       Результат на поточному коді — чисто: Mac "frames=181329 checksumErrors=9580", GCC "frames=181578 checksumErrors=9505".
+       Числа різні, бо uniform_int_distribution у libc++ (Mac) і libstdc++ (Pi) рахує по-різному:
+       фіксоване зерно відтворює падіння лише з тією самою стандартною бібліотекою.
+
+       Чи справді він ловить помилки? Навмисно зламав decodeRawImu: fits(frame, kRawImu, 6) замість 18.
+         звичайна збірка:  exit 0, жодного сліду — «на столі все працює»
+         ASan:             ERROR: AddressSanitizer: heap-buffer-overflow ... READ of size 1
+                             #0 mavlink::readU16Le   mavlink.cpp:54
+                             #1 mavlink::readI16Le   mavlink.cpp:66
+                             #2 msp::decodeRawImu    msp.cpp:137
+                             #3 main                 stress_msp.cpp:37
+
+    2) libFuzzer — справжній фазер. Він сам підбирає байти, щоб заходити в нові гілки коду (стежить за покриттям),
+       і зберігає вхід, що впав, у файл crash-<hash>. Потрібен clang: GCC його не має, Apple clang теж
+       ("libclang_rt.fuzzer_osx.a not found"). На Pi: sudo apt install clang.
+        // fuzz_msp.cpp
+        #include <cstddef>
+        #include <cstdint>
+        #include "pi_tracker/msp.h"
+        using namespace pi_tracker;
+
+        extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
+          msp::Parser parser;
+          for (std::size_t i = 0; i < size; ++i) {
+            if (auto f = parser.feed(data[i])) {
+              (void)msp::decodeApiVersion(*f);
+              (void)msp::decodeFcVariant(*f);
+              (void)msp::decodeFcVersion(*f);
+              (void)msp::decodeAttitude(*f);
+              (void)msp::decodeRawImu(*f);
+            }
+          }
+          return 0;
+        }
+       Збірка й запуск:
+        clang++ -std=c++20 -g -O1 -fsanitize=fuzzer,address,undefined -Iinclude fuzz_msp.cpp src/msp.cpp src/mavlink.cpp -o fuzz_msp
+        ./fuzz_msp -max_total_time=60                    — фазити хвилину
+        ./fuzz_msp crash-<hash>                          — повторити знайдене падіння
+       (Харнес компілюється; сам libFuzzer тут не запускався — його немає ні в Apple clang, ні в GCC.)
+
+    Вхід, що валить парсер, додати в unit-тести як регресійний — тоді CI не дасть помилці повернутися.
+    Фраза для співбесіди: «Парсери зовнішніх даних я фазю під ASan, а падіння з поля відтворюю,
+    програючи записані в польоті байти через той самий код».
+
 Що не так?
     std::vector<Frame> frames;
     frames.push_back(a);
