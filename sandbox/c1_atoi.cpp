@@ -9,20 +9,25 @@
 //   - без std::stoi / strtol / from_chars / sscanf усередині.
 //
 // Збірка і запуск (Mac):
-//   clang++ -std=c++23 -Wall -Wextra -fsanitize=address,undefined
+//   clang++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined
 //   sandbox/c1_atoi.cpp -o build/c1_atoi && build/c1_atoi
 #include <charconv>
 #include <climits>
 #include <cstdio>
-#include <expected>
 #include <string>
 #include <string_view>
+#include <variant>
 
 enum class ParseError { Empty, NoDigits, TrailingChars, Overflow };
 
+// Або число, або помилка. std::expected з'явився лише в C++23, а проєкт
+// збирається як C++20, тому std::variant: ParseError — enum class, у int сам
+// не перетворюється, тож `return ParseError::Empty;` однозначно обирає помилку
+using ParseResult = std::variant<int, ParseError>;
+
 bool is_digit(char c) noexcept { return c >= '0' && c <= '9'; }
 
-std::expected<int, ParseError> parseInt(std::string_view s) {
+ParseResult parseInt(std::string_view s) {
   std::size_t i = 0;
 
   // 1. пробіли на початку
@@ -30,7 +35,7 @@ std::expected<int, ParseError> parseInt(std::string_view s) {
     ++i;
   }
   if (i == s.size()) {
-    return std::unexpected(ParseError::Empty);
+    return ParseError::Empty;
   }
 
   // 2. один необов'язковий знак
@@ -42,7 +47,7 @@ std::expected<int, ParseError> parseInt(std::string_view s) {
 
   // 3. одразу після знака — хоча б одна цифра
   if (i == s.size() || !is_digit(s[i])) {
-    return std::unexpected(ParseError::NoDigits);
+    return ParseError::NoDigits;
   }
 
   // 4. цифри: збираємо ВІД'ЄМНЕ число — до INT_MIN на одне значення більше,
@@ -53,21 +58,21 @@ std::expected<int, ParseError> parseInt(std::string_view s) {
     // result * 10 - d >= INT_MIN  <=>  result >= (INT_MIN + d) / 10
     // перевіряємо ДО множення, тому переповнення (UB) не стається
     if (result < (INT_MIN + d) / 10) {
-      return std::unexpected(ParseError::Overflow);
+      return ParseError::Overflow;
     }
     result = result * 10 - d;
   }
 
   // 5. після цифр — кінець рядка
   if (i != s.size()) {
-    return std::unexpected(ParseError::TrailingChars);
+    return ParseError::TrailingChars;
   }
 
   if (isNegative) {
     return result;
   }
   if (result == INT_MIN) {  // +2147483648 не влазить в int
-    return std::unexpected(ParseError::Overflow);
+    return ParseError::Overflow;
   }
   return -result;
 }
@@ -86,8 +91,11 @@ const char *name(ParseError e) {
   }
   return "?";
 }
-std::string show(const std::expected<int, ParseError> &r) {
-  return r ? std::to_string(*r) : std::string(name(r.error()));
+std::string show(const ParseResult &r) {
+  if (const int *value = std::get_if<int>(&r)) {
+    return std::to_string(*value);
+  }
+  return name(std::get<ParseError>(r));
 }
 std::string fromChars(std::string_view s) {
   int v = 0;
