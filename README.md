@@ -26,6 +26,12 @@ Measured on the Pi with the programs in this repository:
 
 ## Hardware
 
+![Bench setup: camera, flight controller, lidar, Raspberry Pi 5 with the AI HAT+, sensor boards and a logic analyzer](docs/images/hardware.jpg)
+
+*Top row, left to right: the IMX708 camera on a stand, the SpeedyBee F405 V4 flight controller, the
+TF-Luna lidar wired to the Pi, the Raspberry Pi 5 with the AI HAT+ (Hailo-8L). Bottom: the GY-302 and
+GY-521 sensor boards, the logic analyzer and the Raspberry Pi Debug Probe.*
+
 | Part | Notes |
 |---|---|
 | Raspberry Pi 5 | Debian 13 (trixie), kernel 6.18 |
@@ -36,6 +42,7 @@ Measured on the Pi with the programs in this repository:
 | Raspberry Pi AI HAT+ | Hailo-8L NPU (13 TOPS) on PCIe, HailoRT 4.23 |
 | SpeedyBee F405 V4 | flight controller with Betaflight 4.5.1, read over MSP via USB |
 | Logic analyzer | 24 MHz, 8 channels (FX2-based, works with sigrok via `fx2lafw`) |
+| Raspberry Pi Debug Probe | USB to UART and SWD adapter; serial console through the Pi 5's 3-pin debug UART connector |
 
 ## Project layout
 

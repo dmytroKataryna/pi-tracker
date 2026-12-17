@@ -10,6 +10,7 @@ build-release/
 *.pgm
 *.png
 *.jpg
+!docs/images/*
 *.h264
 hailort.log
 .cache/
