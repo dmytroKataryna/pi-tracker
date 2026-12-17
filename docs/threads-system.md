@@ -244,7 +244,8 @@ race condition; false sharing одним реченням; async + get(); кіл
         Захист: send(fd, buf, n, MSG_NOSIGNAL) → -1, errno = EPIPE "Broken pipe" (Linux і Mac);
         або на весь процес signal(SIGPIPE, SIG_IGN).
         Для сервісу, що шле телеметрію, обов'язково: інакше відключення клієнта вбиває весь сервіс.
-        У src/tcp_io.cpp send поки з прапорцями 0 — сюди варто додати MSG_NOSIGNAL.
+        src/tcp_io.cpp так і робить: sendAll передає MSG_NOSIGNAL. Тест TcpIo.SendToClosedPeerThrows
+        перевіряє це без signal(SIGPIPE, SIG_IGN): на коді з прапорцями 0 процес тестів падав з exit 141.
 
 
 Повторення: B8, частина 1 (3 грудня 2026)

@@ -12,7 +12,8 @@ void sendAll(int fd, std::span<const std::uint8_t> bytes) {
   while (byteSend < bytes.size()) {
     std::span<const std::uint8_t> offsetBytes =
         bytes.subspan(byteSend, bytes.size() - byteSend);
-    ssize_t result = ::send(fd, offsetBytes.data(), offsetBytes.size(), 0);
+    // MSG_NOSIGNAL: друга сторона закрила з'єднання → -1 з EPIPE замість SIGPIPE, який убив би весь процес
+    ssize_t result = ::send(fd, offsetBytes.data(), offsetBytes.size(), MSG_NOSIGNAL);
     if (result == -1) {
       if (errno == EINTR) {
         continue;

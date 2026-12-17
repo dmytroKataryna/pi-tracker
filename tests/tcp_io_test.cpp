@@ -219,14 +219,13 @@ TEST(TcpIo, ReceiveSomeRetriesOnInterrupt) {
 }
 
 TEST(TcpIo, SendToClosedPeerThrows) {
-  // Без цього запис у закрите з'єднання вбив би весь процес сигналом SIGPIPE
-  const auto previous = std::signal(SIGPIPE, SIG_IGN);
+  // SIGPIPE навмисно НЕ ігноруємо: sendAll сам передає MSG_NOSIGNAL.
+  // Без нього запис у закрите з'єднання вбив би весь процес тестів (exit 141 = 128 + SIGPIPE)
   TcpPair tcp = connectLoopback();
   tcp.server.reset();
   const Bytes data(16 * 1024 * 1024, 0x55);
   EXPECT_THROW(sendAll(tcp.client.get(), data), std::system_error)
       << "з'єднання закрито: send поверне -1 (EPIPE або ECONNRESET), і це має стати винятком";
-  std::signal(SIGPIPE, previous);
 }
 
 TEST(TcpIo, FramesOverRealTcp) {
