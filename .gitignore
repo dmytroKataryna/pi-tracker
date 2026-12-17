@@ -14,3 +14,5 @@ build-release/
 *.h264
 hailort.log
 .cache/
+# зібрані вручну програми в корені (CMake збирає їх у build*/)
+/hello
